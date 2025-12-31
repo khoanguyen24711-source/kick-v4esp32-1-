@@ -1,0 +1,129 @@
+#include <LovyanGFX.hpp>
+#include <IRremoteESP8266.h>
+#include <IRsend.h>
+#include <IRrecv.h>
+#include <WiFi.h>
+#include <vector>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
+
+const uint16_t kSendPin = 25;
+const uint16_t kRecvPin = 32;
+IRsend irsend(kSendPin);
+IRrecv irrecv(kRecvPin);
+
+struct IRData {
+  String name; uint64_t kick; uint64_t pwr; uint64_t vUp; uint64_t vDown; uint16_t bits; decode_type_t type;
+};
+std::vector<IRData> irList;
+
+int currentTab = 0; 
+int selectedMaker = -1;
+int scrollY = 0;
+int lastTouchY = -1;
+String broMessage = "V27 FUSION READY!";
+
+class LGFX : public lgfx::LGFX_Device {
+  lgfx::Panel_ST7796 _p; lgfx::Bus_SPI _b; lgfx::Light_PWM _l; lgfx::Touch_XPT2046 _t;
+public:
+  LGFX() {
+    { auto c = _b.config(); c.spi_host = HSPI_HOST; c.pin_sclk = 14; c.pin_mosi = 13; c.pin_miso = 12; c.pin_dc = 2; _b.config(c); _p.setBus(&_b); }
+    { auto c = _p.config(); c.pin_cs = 15; c.pin_rst = 4; c.panel_width = 320; c.panel_height = 480; _p.config(c); }
+    { auto c = _l.config(); c.pin_bl = 27; _l.config(c); _p.setLight(&_l); } 
+    { auto c = _t.config(); c.pin_cs = 33; c.spi_host = HSPI_HOST; c.bus_shared = true; c.x_min = 0; c.x_max = 319; c.y_min = 0; c.y_max = 479; _t.config(c); _p.setTouch(&_t); }
+    setPanel(&_p);
+  }
+};
+LGFX lcd;
+
+BLECharacteristic* pCharacteristic = NULL;
+class MyCallbacks: public BLECharacteristicCallbacks {
+    void onWrite(BLECharacteristic *pCharacteristic) {
+        std::string value = pCharacteristic->getValue();
+        if (value.length() > 0) {
+            int index = (int)value[0]; 
+            if (index >= 0 && index < (int)irList.size()) {
+                broMessage = "BT KICK: " + irList[index].name;
+                irsend.send(irList[index].type, irList[index].kick, irList[index].bits);
+                irrecv.enableIRIn();
+            }
+        }
+    }
+};
+
+void drawBlobman(int x, int y) {
+  lcd.fillRect(x-40, y-80, 80, 15, TFT_WHITE); lcd.fillRect(x-40, y-65, 15, 65, TFT_WHITE);
+  lcd.fillRect(x+25, y-65, 15, 65, TFT_WHITE); lcd.fillRect(x-40, y, 80, 15, TFT_WHITE);
+  lcd.setTextSize(2); lcd.drawString("^ ^", x-15, y-45); lcd.drawString(" ◡ ", x-15, y-20);
+}
+
+void drawUI() {
+  lcd.startWrite(); lcd.fillScreen(TFT_BLACK); lcd.drawFastHLine(0, 40, 320, TFT_WHITE);
+  if (currentTab == 0) {
+    lcd.drawCenterString("V27 FUSION BT", 160, 10); drawBlobman(100, 250);
+    lcd.drawRect(210, 60, 100, 60, TFT_WHITE); lcd.drawCenterString("IR SCAN", 260, 85);
+    lcd.drawRect(210, 140, 100, 60, TFT_WHITE); lcd.drawCenterString("WF SCAN", 260, 165);
+    lcd.drawRect(210, 220, 100, 60, TFT_WHITE); lcd.drawCenterString("KICK TAB", 260, 245);
+  } else if (currentTab == 1) {
+    lcd.drawCenterString("[ MAKER LIST ]", 160, 10);
+    for (int i = 0; i < (int)irList.size(); i++) {
+      int itemY = 60 + (i * 70) + scrollY;
+      if (itemY > -40 && itemY < 410) {
+        lcd.drawRect(125, itemY, 185, 60, TFT_WHITE); lcd.drawCenterString(irList[i].name, 217, itemY + 22);
+      }
+    }
+  } else if (currentTab == 2) {
+    IRData &m = irList[selectedMaker]; lcd.drawCenterString(m.name, 160, 10);
+    lcd.fillRect(20, 60, 280, 80, TFT_RED); lcd.drawCenterString("KICK!", 160, 90);
+  }
+  lcd.fillRect(0, 410, 320, 70, TFT_BLACK); lcd.drawFastHLine(0, 410, 320, TFT_WHITE);
+  if (currentTab != 0) { lcd.drawRect(210, 420, 100, 50, TFT_WHITE); lcd.drawCenterString("BACK", 260, 435); }
+  lcd.drawString("bro: " + broMessage, 10, 455); lcd.endWrite();
+}
+
+void setup() {
+  irsend.begin(); irrecv.enableIRIn(); WiFi.mode(WIFI_STA); WiFi.disconnect();
+  irList.push_back({"SONY", 0xA90, 0xA80, 0x490, 0xC90, 12, SONY});
+  irList.push_back({"PANASONIC", 0x40040100BCBD, 0x40040100BCBD, 0x400401000405, 0x400401008485, 48, PANASONIC});
+  irList.push_back({"SHARP", 0x41A2, 0x41A2, 0x4222, 0x4122, 15, SHARP});
+  irList.push_back({"SAMSUNG", 0xE0E040BF, 0xE0E040BF, 0xE0E0E01F, 0xE0E0D12E, 32, SAMSUNG});
+  irList.push_back({"LG", 0x20DF10EF, 0x20DF10EF, 0x20DF40BF, 0x20DFC03F, 32, NEC});
+  irList.push_back({"TOSHIBA", 0x2FD807F, 0x2FD807F, 0x2FD58A7, 0x2FD7887, 32, NEC});
+  irList.push_back({"HISENSE", 0xFDB04F, 0xFD0BF4, 0xFD22DD, 0xFDC23D, 32, NEC});
+
+  lcd.init(); lcd.setRotation(0);
+  BLEDevice::init("V27_FUSION_BT");
+  BLEServer *pServer = BLEDevice::createServer();
+  BLEService *pService = pServer->createService("4fafc201-1fb5-459e-8fcc-c5c9c331914b");
+  pCharacteristic = pService->createCharacteristic("beb5483e-36e1-4688-b7f5-ea07361b26a8", BLECharacteristic::PROPERTY_WRITE);
+  pCharacteristic->setCallbacks(new MyCallbacks());
+  pService->start();
+  pServer->getAdvertising()->start();
+  drawUI();
+}
+
+void loop() {
+  uint16_t tx, ty;
+  if (lcd.getTouch(&tx, &ty)) {
+    if (currentTab != 0 && tx >= 210 && tx <= 310 && ty >= 420 && ty <= 470) {
+      currentTab = 0; scrollY = 0; drawUI(); delay(300); return;
+    }
+    if (currentTab == 0) {
+      if (tx >= 210 && tx <= 310 && ty >= 220 && ty <= 280) { currentTab = 1; drawUI(); delay(300); }
+    } else if (currentTab == 1) {
+      for (int i = 0; i < (int)irList.size(); i++) {
+        int itemY = 60 + (i * 70) + scrollY;
+        if (tx >= 125 && tx <= 310 && ty >= itemY && ty <= itemY + 60) {
+          selectedMaker = i; currentTab = 2; drawUI(); delay(300); return;
+        }
+      }
+    } else if (currentTab == 2) {
+       if (tx >= 20 && tx <= 300 && ty >= 60 && ty <= 140) {
+         irsend.send(irList[selectedMaker].type, irList[selectedMaker].kick, irList[selectedMaker].bits);
+         broMessage = "KICK!!"; drawUI(); delay(200);
+       }
+    }
+  }
+}
